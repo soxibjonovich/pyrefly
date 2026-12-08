@@ -86,7 +86,7 @@ impl Extension for Pyrefly {
         Some(CodeLabel {
             spans: vec![
                 CodeLabelSpan::literal(name.clone(), Some("function".into())),
-                CodeLabelSpan::literal(format!("({})", params.join(", ")), Some("comment".into())),
+                CodeLabelSpan::literal(format!("({})", params.join(", ")), Some("hint".into())),
             ],
             filter_range: (0..name.len()).into(),
             code: String::new(),
