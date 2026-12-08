@@ -3,6 +3,10 @@ use zed_extension_api::{
     Result, Worktree,
 };
 
+/// Zed ships a builtin `pyrefly` server, so this one is registered as
+/// `pyrefly-compact`; it still reads the user's `lsp.pyrefly` settings.
+const SETTINGS_KEY: &str = "pyrefly";
+
 struct Pyrefly;
 
 impl Extension for Pyrefly {
@@ -17,7 +21,7 @@ impl Extension for Pyrefly {
     ) -> Result<Command> {
         let env = worktree.shell_env();
 
-        if let Ok(lsp_settings) = LspSettings::for_worktree("pyrefly", worktree) {
+        if let Ok(lsp_settings) = LspSettings::for_worktree(SETTINGS_KEY, worktree) {
             if let Some(binary) = lsp_settings.binary {
                 if let Some(path) = binary.path {
                     let args = binary.arguments.unwrap_or(vec!["lsp".to_string()]);
@@ -43,10 +47,10 @@ impl Extension for Pyrefly {
     // ref https://github.com/zed-industries/zed/blob/main/extensions/ruff/src/ruff.rs
     fn language_server_initialization_options(
         &mut self,
-        language_server_id: &LanguageServerId,
+        _language_server_id: &LanguageServerId,
         worktree: &Worktree,
     ) -> Result<Option<serde_json::Value>> {
-        let settings = LspSettings::for_worktree(language_server_id.as_ref(), worktree)
+        let settings = LspSettings::for_worktree(SETTINGS_KEY, worktree)
             .ok()
             .and_then(|lsp_settings| lsp_settings.initialization_options.clone())
             .unwrap_or_default();
@@ -54,10 +58,10 @@ impl Extension for Pyrefly {
     }
     fn language_server_workspace_configuration(
         &mut self,
-        language_server_id: &LanguageServerId,
+        _language_server_id: &LanguageServerId,
         worktree: &Worktree,
     ) -> Result<Option<serde_json::Value>> {
-        let settings = LspSettings::for_worktree(language_server_id.as_ref(), worktree)
+        let settings = LspSettings::for_worktree(SETTINGS_KEY, worktree)
             .ok()
             .and_then(|lsp_settings| lsp_settings.settings.clone())
             .unwrap_or_default();

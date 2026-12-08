@@ -415,7 +415,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pyrefly"
+name = "pyrefly-compact"
 version = "0.0.1"
 dependencies = [
  "zed_extension_api",

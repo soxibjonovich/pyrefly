@@ -1,11 +1,11 @@
-id = "pyrefly"
-name = "Pyrefly"
+id = "pyrefly-compact"
+name = "Pyrefly Compact"
 version = "0.0.1"
 schema_version = 1
 authors = ["Ben Kunkle <ben@zed.dev>"]
-description = "Support for the Pyrefly static type checker for Python in Zed"
-repository = "https://github.com/zed-extensions/pyrefly"
+description = "Pyrefly for Zed with PyCharm-style completion rows: name(self, a, b)"
+repository = "https://github.com/soxibjonovich/pyrefly"
 
-[language_servers.pyrefly]
-name = "Pyrefly"
+[language_servers.pyrefly-compact]
+name = "Pyrefly Compact"
 languages = ["Python"]
