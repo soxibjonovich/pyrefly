@@ -1,5 +1,5 @@
 use zed_extension_api::{
-    register_extension, serde_json, settings::LspSettings, Command, Extension, LanguageServerId,
+    lsp::{Completion, CompletionKind}, register_extension, serde_json, CodeLabel, CodeLabelSpan, settings::LspSettings, Command, Extension, LanguageServerId,
     Result, Worktree,
 };
 
@@ -63,6 +63,89 @@ impl Extension for Pyrefly {
             .unwrap_or_default();
         Ok(Some(settings))
     }
+
+    /// PyCharm-style row: `acl_cat(self, category, kwargs)` built from
+    /// pyrefly's hover-text `detail` (first overload, parameter names only).
+    fn label_for_completion(
+        &self,
+        _language_server_id: &LanguageServerId,
+        completion: Completion,
+    ) -> Option<CodeLabel> {
+        if !matches!(
+            completion.kind,
+            Some(CompletionKind::Method | CompletionKind::Function | CompletionKind::Constructor)
+        ) {
+            return None;
+        }
+        let params = param_names(completion.detail.as_deref()?, &completion.label)?;
+        let name = completion.label;
+        Some(CodeLabel {
+            spans: vec![
+                CodeLabelSpan::literal(name.clone(), Some("function".into())),
+                CodeLabelSpan::literal(format!("({})", params.join(", ")), Some("comment".into())),
+            ],
+            filter_range: (0..name.len()).into(),
+            code: String::new(),
+        })
+    }
+}
+
+/// Parameter names of the first `def <name>(...)` in `detail`, with `*`/`**`
+/// stripped and bare `*` / `/` separators dropped.
+fn param_names(detail: &str, name: &str) -> Option<Vec<String>> {
+    let start = detail.find(&format!("def {name}("))? + 5 + name.len();
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut cur = String::new();
+    let mut parts = Vec::new();
+    for c in detail[start..].chars() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            cur.push(c);
+            continue;
+        }
+        match c {
+            '\'' | '"' => quote = Some(c),
+            '(' | '[' | '{' => depth += 1,
+            ')' if depth == 0 => {
+                parts.push(cur);
+                break;
+            }
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(std::mem::take(&mut cur));
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    Some(
+        parts
+            .iter()
+            .filter_map(|p| {
+                let head = p.split([':', '=']).next()?.trim().trim_start_matches('*');
+                (!head.is_empty() && head != "/").then(|| head.to_string())
+            })
+            .collect(),
+    )
 }
 
 register_extension!(Pyrefly);
+
+#[cfg(test)]
+mod tests {
+    use super::param_names;
+
+    #[test]
+    fn overload_and_separators() {
+        let d = "\n@overload\ndef acl_cat(\n    self    : SyncClientProtocol,\n    category: str | None = None,\n    **kwargs: Unknown\n) -> list[bytes | str]: ...\ndef acl_cat(\n    self: Async) -> X: ...";
+        assert_eq!(param_names(d, "acl_cat").unwrap(), ["self", "category", "kwargs"]);
+        let d = "def f(a: dict[str, int] = {'x,': (1, 2)}, /, *args: int, *, b=')') -> None: ...";
+        assert_eq!(param_names(d, "f").unwrap(), ["a", "args", "b"]);
+        assert_eq!(param_names("def g() -> None: ...", "g").unwrap(), Vec::<String>::new());
+        assert!(param_names("bool", "x").is_none());
+    }
+}
