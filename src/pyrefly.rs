@@ -69,7 +69,8 @@ impl Extension for Pyrefly {
     }
 
     /// PyCharm-style row: `acl_cat(self, category, kwargs)` built from
-    /// pyrefly's hover-text `detail` (first overload, parameter names only).
+    /// pyrefly's hover-text `detail` (first overload, parameter names only),
+    /// followed by the return type when it says something (not Unknown/None).
     fn label_for_completion(
         &self,
         _language_server_id: &LanguageServerId,
@@ -81,28 +82,36 @@ impl Extension for Pyrefly {
         ) {
             return None;
         }
-        let params = param_names(completion.detail.as_deref()?, &completion.label)?;
+        let (params, ret) = signature(completion.detail.as_deref()?, &completion.label)?;
         let name = completion.label;
+        let mut spans = vec![
+            CodeLabelSpan::literal(name.clone(), Some("function".into())),
+            CodeLabelSpan::literal(format!("({})", params.join(", ")), Some("hint".into())),
+        ];
+        if let Some(ret) = ret {
+            spans.push(CodeLabelSpan::literal(format!("  {ret}"), Some("type".into())));
+        }
         Some(CodeLabel {
-            spans: vec![
-                CodeLabelSpan::literal(name.clone(), Some("function".into())),
-                CodeLabelSpan::literal(format!("({})", params.join(", ")), Some("hint".into())),
-            ],
+            spans,
             filter_range: (0..name.len()).into(),
             code: String::new(),
         })
     }
 }
 
-/// Parameter names of the first `def <name>(...)` in `detail`, with `*`/`**`
-/// stripped and bare `*` / `/` separators dropped.
-fn param_names(detail: &str, name: &str) -> Option<Vec<String>> {
+const MAX_RETURN_CHARS: usize = 30;
+
+/// Parameter names and return type of the first `def <name>(...)` in `detail`.
+/// Names lose `*`/`**`; bare `*` / `/` separators are dropped. The return type
+/// is omitted when Unknown or None and cut to `MAX_RETURN_CHARS` with `…`.
+fn signature(detail: &str, name: &str) -> Option<(Vec<String>, Option<String>)> {
     let start = detail.find(&format!("def {name}("))? + 5 + name.len();
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
     let mut cur = String::new();
     let mut parts = Vec::new();
-    for c in detail[start..].chars() {
+    let mut end = None;
+    for (i, c) in detail[start..].char_indices() {
         if let Some(q) = quote {
             if c == q {
                 quote = None;
@@ -114,7 +123,8 @@ fn param_names(detail: &str, name: &str) -> Option<Vec<String>> {
             '\'' | '"' => quote = Some(c),
             '(' | '[' | '{' => depth += 1,
             ')' if depth == 0 => {
-                parts.push(cur);
+                parts.push(std::mem::take(&mut cur));
+                end = Some(start + i + 1);
                 break;
             }
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
@@ -126,22 +136,71 @@ fn param_names(detail: &str, name: &str) -> Option<Vec<String>> {
         }
         cur.push(c);
     }
-    Some(
-        parts
-            .iter()
-            .filter_map(|p| {
-                let head = p.split([':', '=']).next()?.trim().trim_start_matches('*');
-                (!head.is_empty() && head != "/").then(|| head.to_string())
-            })
-            .collect(),
-    )
+    let params = parts
+        .iter()
+        .filter_map(|p| {
+            let head = p.split([':', '=']).next()?.trim().trim_start_matches('*');
+            (!head.is_empty() && head != "/").then(|| head.to_string())
+        })
+        .collect();
+    Some((params, return_type(&detail[end?..])))
+}
+
+/// `-> T: ...` → `T`, cutting at the first top-level `:` outside quotes.
+fn return_type(rest: &str) -> Option<String> {
+    let rest = rest.trim_start().strip_prefix("->")?;
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut cut = rest.len();
+    for (i, c) in rest.char_indices() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') => depth = depth.saturating_sub(1),
+            (None, ':') if depth == 0 => {
+                cut = i;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let ret = rest[..cut].split_whitespace().collect::<Vec<_>>().join(" ");
+    if ret.is_empty() || ret == "Unknown" || ret == "None" {
+        return None;
+    }
+    Some(if ret.chars().count() > MAX_RETURN_CHARS {
+        ret.chars().take(MAX_RETURN_CHARS - 1).chain(['…']).collect()
+    } else {
+        ret
+    })
 }
 
 register_extension!(Pyrefly);
 
 #[cfg(test)]
 mod tests {
-    use super::param_names;
+    use super::signature;
+
+    fn param_names(d: &str, n: &str) -> Option<Vec<String>> {
+        signature(d, n).map(|(p, _)| p)
+    }
+
+    fn ret(d: &str, n: &str) -> Option<String> {
+        signature(d, n)?.1
+    }
+
+    #[test]
+    fn return_types() {
+        let d = "\n@overload\ndef acl_cat(\n    self: S,\n    c: str\n) -> list[bytes | str]: ...\ndef acl_cat(\n    self: A) -> Awaitable[X]: ...";
+        assert_eq!(ret(d, "acl_cat").as_deref(), Some("list[bytes | str]"));
+        assert_eq!(ret("def run(\n    self: Svc,\n    x: Unknown\n) -> Unknown: ...", "run"), None);
+        assert_eq!(ret("def f() -> None: ...", "f"), None);
+        assert_eq!(ret("def f() -> dict[str, Literal['a:b']]: ...", "f").as_deref(), Some("dict[str, Literal['a:b']]"));
+        let long = ret("def f() -> dict[str, list[tuple[int, int, int, int]]]: ...", "f").unwrap();
+        assert_eq!((long.chars().count(), long.ends_with('…')), (30, true));
+    }
 
     #[test]
     fn overload_and_separators() {
